@@ -7,20 +7,37 @@ export const getReferees = async (evaluatorId) => {
       collection(db, 'users'),
       where('role', '==', 'referee')
     );
+    const evaluatableEvaluatorsQuery = query(
+      collection(db, 'users'),
+      where('canBeEvaluated', '==', true)
+    );
     const assignmentsQuery = evaluatorId
       ? query(collection(db, 'assignments'), where('evaluatorId', '==', evaluatorId))
       : null;
 
-    // Fetch referees and assignments in parallel
-    const [refereesSnapshot, assignmentsSnapshot] = await Promise.all([
+    // Fetch referees, evaluatable evaluators, and assignments in parallel
+    const [refereesSnapshot, evaluatableSnapshot, assignmentsSnapshot] = await Promise.all([
       getDocs(refereesQuery),
+      getDocs(evaluatableEvaluatorsQuery),
       assignmentsQuery ? getDocs(assignmentsQuery) : Promise.resolve(null),
     ]);
 
-    const referees = refereesSnapshot.docs.map((doc) => ({
-      id: doc.id,
-      ...doc.data(),
-    }));
+    const officialsMap = new Map();
+    const mergeOfficial = (docSnap) => {
+      const data = docSnap.data();
+      // Exclude disabled accounts and prevent self-evaluation
+      if (data.status === 'Disabled' || (evaluatorId && docSnap.id === evaluatorId)) {
+        return;
+      }
+      officialsMap.set(docSnap.id, {
+        id: docSnap.id,
+        ...data,
+      });
+    };
+
+    refereesSnapshot.docs.forEach(mergeOfficial);
+    evaluatableSnapshot.docs.forEach(mergeOfficial);
+    const referees = Array.from(officialsMap.values());
 
     // Build assignment map
     const assignmentMap = {};

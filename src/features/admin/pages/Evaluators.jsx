@@ -27,7 +27,7 @@ const EvaluatorsPage = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  
+
   // Data State — initialize immediately from module-level cache if available
   const [evaluators, setEvaluators] = useState(() => globalEvaluatorsCache.evaluators);
   const [showDeleted, setShowDeleted] = useState(false);
@@ -42,11 +42,12 @@ const EvaluatorsPage = () => {
     email: '',
     password: '',
   });
-  
+
   const [editFormData, setEditFormData] = useState({
     id: '',
     fullName: '',
     email: '',
+    roleMode: 'evaluator',
   });
   const [editingEvaluator, setEditingEvaluator] = useState(null);
 
@@ -149,11 +150,17 @@ const EvaluatorsPage = () => {
 
   const handleEditEvaluator = (evaluator, e) => {
     e.stopPropagation();
+    const initialRoleMode =
+      evaluator.role === 'referee'
+        ? 'referee'
+        : (evaluator.canBeEvaluated ? 'dual' : 'evaluator');
+
     setEditingEvaluator(evaluator);
     setEditFormData({
       id: evaluator.id,
       fullName: evaluator.displayName || '',
       email: evaluator.email || '',
+      roleMode: initialRoleMode,
     });
     setShowEditModal(true);
   };
@@ -165,14 +172,15 @@ const EvaluatorsPage = () => {
       id: '',
       fullName: '',
       email: '',
+      roleMode: 'evaluator',
     });
   };
 
   const handleEditInputChange = (e) => {
-    const { name, value } = e.target;
+    const { name, value, type, checked } = e.target;
     setEditFormData((prev) => ({
       ...prev,
-      [name]: value,
+      [name]: type === 'checkbox' ? checked : value,
     }));
   };
 
@@ -188,6 +196,10 @@ const EvaluatorsPage = () => {
       Boolean(nextEmail) &&
       nextEmail !== currentEmail;
 
+    const nextRole = editFormData.roleMode === 'referee' ? 'referee' : 'evaluator';
+    const nextCanBeEvaluated = editFormData.roleMode === 'dual';
+    const switchedToRefereeOnly = nextRole === 'referee' && editingEvaluator.role === 'evaluator';
+
     try {
       if (emailChanged) {
         const updateUserEmailFn = httpsCallable(functions, 'updateUserEmail');
@@ -198,15 +210,36 @@ const EvaluatorsPage = () => {
       }
 
       const evaluatorRef = doc(db, 'users', editingEvaluator.id);
-      await updateDoc(evaluatorRef, {
+      const updatePayload = {
         displayName: editFormData.fullName.trim(),
-      });
+        role: nextRole,
+        canBeEvaluated: nextCanBeEvaluated,
+      };
+      if ((nextCanBeEvaluated || nextRole === 'referee') && !editingEvaluator.tier) {
+        updatePayload.tier = 'Tier 100';
+      }
+      if (nextRole === 'referee') {
+        if (typeof editingEvaluator.avgScore !== 'number') updatePayload.avgScore = 0;
+        if (typeof editingEvaluator.evaluations !== 'number') updatePayload.evaluations = 0;
+        if (typeof editingEvaluator.evaluationsCount !== 'number') updatePayload.evaluationsCount = 0;
+        if (typeof editingEvaluator.totalScoreSum !== 'number') updatePayload.totalScoreSum = 0;
+        if (typeof editingEvaluator.suggestedTier !== 'string') updatePayload.suggestedTier = '';
+      }
 
-      toast.success(
-        emailChanged
-          ? 'Evaluator updated! Password is unchanged; they will sign in with the new email.'
-          : 'Evaluator updated successfully!'
-      );
+      await updateDoc(evaluatorRef, updatePayload);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('ntboa:usersUpdated'));
+      }
+
+      if (switchedToRefereeOnly) {
+        toast.success('Switched to Referee Only! They now appear in the Referees roster and sign in via the Referee portal.');
+      } else {
+        toast.success(
+          emailChanged
+            ? 'Evaluator updated! Password is unchanged; they will sign in with the new email.'
+            : 'Evaluator updated successfully!'
+        );
+      }
       handleCloseEditModal();
     } catch (error) {
       console.error('Error updating evaluator:', error);
@@ -347,15 +380,13 @@ const EvaluatorsPage = () => {
                   role='switch'
                   aria-checked={showDeleted}
                   onClick={() => setShowDeleted((prev) => !prev)}
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                    showDeleted ? 'bg-accent' : 'bg-[#4a4a4a]'
-                  }`}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${showDeleted ? 'bg-accent' : 'bg-[#4a4a4a]'
+                    }`}
                 >
                   <span
                     aria-hidden='true'
-                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                      showDeleted ? 'translate-x-5' : 'translate-x-0'
-                    }`}
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${showDeleted ? 'translate-x-5' : 'translate-x-0'
+                      }`}
                   />
                 </button>
               </label>
@@ -470,6 +501,14 @@ const EvaluatorsPage = () => {
                               <span className='font-semibold truncate' title={evaluator.displayName}>
                                 {evaluator.displayName}
                               </span>
+                              {evaluator.canBeEvaluated && (
+                                <span
+                                  title='Also works as a Referee (can be evaluated)'
+                                  className='text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-400/30 shrink-0'
+                                >
+                                  + Referee
+                                </span>
+                              )}
                               {evaluator.status === 'Disabled' && (
                                 <span className='text-xs font-semibold px-2 py-0.5 rounded bg-red-500/20 text-red-400 border border-red-500/30 shrink-0'>
                                   Suspended
@@ -700,6 +739,32 @@ const EvaluatorsPage = () => {
                   {editingEvaluator?.status === 'Disabled'
                     ? 'Email cannot be changed for a disabled account.'
                     : "The user's password stays the same, and they'll be asked to sign in again with the new email."}
+                </p>
+              </div>
+
+              {/* Account Role */}
+              <div className='mb-6'>
+                <label className='block text-white text-fluid-base text-body mb-2'>
+                  Account Role
+                </label>
+                <select
+                  name='roleMode'
+                  value={editFormData.roleMode}
+                  onChange={handleEditInputChange}
+                  disabled={editingEvaluator?.status === 'Disabled'}
+                  className='w-full bg-[#3a3a3a] text-white placeholder-[#6b7280] rounded-lg px-4 py-3 text-fluid-base text-body focus:outline-none focus:ring-2 focus:ring-accent/50 transition-all border border-[#4a4a4a] disabled:opacity-50 disabled:cursor-not-allowed'
+                >
+                  <option value='evaluator'>Evaluator Only</option>
+                  <option value='dual'>Evaluator &amp; Referee (Dual Role)</option>
+                  <option value='referee'>Referee Only</option>
+                </select>
+                <p className='text-xs text-[#9ca3af] mt-1.5'>
+                  {editFormData.roleMode === 'evaluator' &&
+                    'Evaluates games only via the Evaluator portal.'}
+                  {editFormData.roleMode === 'dual' &&
+                    'Signs in via the Evaluator portal, can evaluate others, and also appears on the Referee roster so other evaluators can evaluate them.'}
+                  {editFormData.roleMode === 'referee' &&
+                    'Moves this account to Referee Only. They will sign in via the Referee portal instead, and all past history stays intact.'}
                 </p>
               </div>
 

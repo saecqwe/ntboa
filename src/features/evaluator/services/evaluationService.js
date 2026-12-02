@@ -1,6 +1,13 @@
 import { db } from '@/services/firebase/config';
 import { doc, getDoc, updateDoc, serverTimestamp, collection, query, where, getDocs, limit, orderBy, startAfter, documentId } from 'firebase/firestore';
-import { getScoresForOfficial, getOfficialTotalScore } from '@/lib/evaluationUtils';
+import {
+  getScoresForOfficial,
+  getScoresForReferee,
+  getOfficialIndexForReferee,
+  getOfficialTotalScore,
+  resolveActiveCategories,
+  normalizeTier,
+} from '@/lib/evaluationUtils';
 
 /**
  * Fetches a single evaluation by ID with referee and evaluator details (parallelized).
@@ -220,4 +227,101 @@ export const setEvaluationPublished = async (evaluationId, isPublished, actorUid
     publishedBy: nextPublished ? actorUid : null,
   });
   return nextPublished;
+};
+
+/**
+ * Fetches published evaluations where the given user was evaluated (single or group).
+ * Used by evaluators with `canBeEvaluated: true` to view evaluations written about them.
+ */
+export const getReceivedEvaluationsForUser = async (userId) => {
+  if (!userId) return [];
+
+  const singleQuery = query(
+    collection(db, 'evaluations'),
+    where('refereeId', '==', userId),
+    where('isPublished', '==', true)
+  );
+  const groupQuery = query(
+    collection(db, 'evaluations'),
+    where('refereeIds', 'array-contains', userId),
+    where('isPublished', '==', true)
+  );
+
+  const [singleSnap, groupSnap] = await Promise.all([
+    getDocs(singleQuery),
+    getDocs(groupQuery),
+  ]);
+
+  const docsMap = new Map();
+  singleSnap.docs.forEach((d) => docsMap.set(d.id, d));
+  groupSnap.docs.forEach((d) => docsMap.set(d.id, d));
+
+  const missingEvaluatorIds = new Set();
+  const rawEvals = Array.from(docsMap.values()).map((docSnap) => {
+    const data = docSnap.data();
+    if (!data.evaluatorName && data.evaluatorId) {
+      missingEvaluatorIds.add(data.evaluatorId);
+    }
+
+    const officialIdx = getOfficialIndexForReferee(data, userId);
+    const refScores = getScoresForReferee(data, userId);
+    const officialTotal = getOfficialTotalScore(refScores);
+    const isGroup = Boolean(
+      data.isGroup ||
+      (Array.isArray(data.officials) && data.officials.length > 1) ||
+      (Array.isArray(data.refereeIds) && data.refereeIds.length > 1)
+    );
+
+    let totalScore = officialTotal;
+    if ((!totalScore || totalScore <= 0) && !isGroup) {
+      totalScore = data.totalScore ?? data.overallScore ?? data.score ?? 0;
+    }
+
+    const activeCategoriesCount = resolveActiveCategories(refScores).length;
+    const maxScore = isGroup
+      ? activeCategoriesCount * 5
+      : (data.maxScore || activeCategoriesCount * 5 || 40);
+
+    const officialEntry = Array.isArray(data.officials) ? data.officials[officialIdx] : null;
+    const individualTier =
+      (officialEntry && (normalizeTier(officialEntry.suggestedTier) || normalizeTier(officialEntry.tier))) ||
+      data.tier ||
+      'N/A';
+
+    return {
+      id: docSnap.id,
+      ...data,
+      isPublished: true,
+      totalScore,
+      maxScore,
+      tier: individualTier,
+      evaluatorName: data.evaluatorName || 'Unknown Evaluator',
+      date: data.createdAt?.toDate ? data.createdAt.toDate() : new Date(0),
+    };
+  });
+
+  const evaluatorMap = {};
+  const missingList = Array.from(missingEvaluatorIds);
+  for (let i = 0; i < missingList.length; i += 30) {
+    const chunk = missingList.slice(i, i + 30);
+    if (chunk.length > 0) {
+      try {
+        const userSnap = await getDocs(query(collection(db, 'users'), where(documentId(), 'in', chunk)));
+        userSnap.forEach((u) => {
+          const uData = u.data();
+          evaluatorMap[u.id] = uData.displayName || uData.name || 'Unknown Evaluator';
+        });
+      } catch (e) {
+        console.error('Error batch fetching evaluator names:', e);
+      }
+    }
+  }
+
+  return rawEvals
+    .map((ev) =>
+      ev.evaluatorName === 'Unknown Evaluator' && ev.evaluatorId && evaluatorMap[ev.evaluatorId]
+        ? { ...ev, evaluatorName: evaluatorMap[ev.evaluatorId] }
+        : ev
+    )
+    .sort((a, b) => b.date - a.date);
 };

@@ -146,6 +146,45 @@ export const changeUserPassword = async (currentPassword, newPassword) => {
 };
 
 /**
+ * Changes the current user's login email (Referee or Evaluator) while preserving their UID.
+ * Re-authenticates first, invokes `updateUserEmail`, then refreshes the client session.
+ * @param {string} newEmail - The new email address.
+ * @param {string} currentPassword - The user's current password for re-authentication.
+ * @returns {Promise<{status: string, email: string, message: string}>}
+ */
+export const changeUserEmail = async (newEmail, currentPassword) => {
+  const user = auth.currentUser;
+  if (!user) throw new Error("No user logged in");
+
+  const normalizedEmail = (newEmail || '').trim().toLowerCase();
+  if (!normalizedEmail) {
+    throw new Error("Please enter a valid email address.");
+  }
+
+  const credential = EmailAuthProvider.credential(user.email, currentPassword);
+  await reauthenticateWithCredential(user, credential);
+
+  const updateUserEmailFn = httpsCallable(functions, 'updateUserEmail');
+  const result = await updateUserEmailFn({
+    uid: user.uid,
+    newEmail: normalizedEmail,
+  });
+
+  let reauthenticated = true;
+  if (result.data?.status === 'success') {
+    try {
+      // Re-sign in so the client holds a fresh token for the updated email
+      await signInWithEmailAndPassword(auth, result.data.email || normalizedEmail, currentPassword);
+    } catch (reauthError) {
+      console.warn('Email updated on server, but automatic re-sign-in failed:', reauthError);
+      reauthenticated = false;
+    }
+  }
+
+  return { ...result.data, reauthenticated };
+};
+
+/**
  * Subscribes to the authentication state changes.
  * @param {function} callback - A function to be called with the user object.
  * @returns {import('firebase/auth').Unsubscribe} A function to unsubscribe from the listener.

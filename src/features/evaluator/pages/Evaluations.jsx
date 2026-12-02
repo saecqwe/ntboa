@@ -4,7 +4,10 @@ import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { IoSearchOutline } from 'react-icons/io5';
 import EvaluatorHeader from '@/features/evaluator/components/EvaluatorHeader';
-import { getEvaluationsByEvaluator } from '@/features/evaluator/services/evaluationService';
+import {
+  getEvaluationsByEvaluator,
+  getReceivedEvaluationsForUser,
+} from '@/features/evaluator/services/evaluationService';
 import { useAuth } from '@/features/authentication/hooks/useAuth';
 
 const getEvalTimestamp = (ev) => {
@@ -14,8 +17,10 @@ const getEvalTimestamp = (ev) => {
 };
 
 const EvaluationsPage = () => {
-  const { user } = useAuth();
+  const { user, userData } = useAuth();
   const [evaluations, setEvaluations] = useState([]);
+  const [receivedEvaluations, setReceivedEvaluations] = useState([]);
+  const [activeTab, setActiveTab] = useState('conducted');
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -26,8 +31,12 @@ const EvaluationsPage = () => {
     const loadEvaluations = async () => {
       if (user) {
         try {
-          const data = await getEvaluationsByEvaluator(user.uid);
-          setEvaluations(data);
+          const [conducted, received] = await Promise.all([
+            getEvaluationsByEvaluator(user.uid),
+            getReceivedEvaluationsForUser(user.uid),
+          ]);
+          setEvaluations(conducted);
+          setReceivedEvaluations(received);
         } catch (error) {
           console.error('Failed to load evaluations:', error);
         } finally {
@@ -38,17 +47,23 @@ const EvaluationsPage = () => {
     loadEvaluations();
   }, [user]);
 
+  const showReceivedTab = Boolean(userData?.canBeEvaluated) || receivedEvaluations.length > 0;
+  const sourceEvaluations = activeTab === 'received' ? receivedEvaluations : evaluations;
+
   const filteredEvaluations = useMemo(() => {
     const term = searchTerm.toLowerCase();
-    const filtered = evaluations.filter((ev) => {
+    const filtered = sourceEvaluations.filter((ev) => {
+      const primaryName = activeTab === 'received' ? ev.evaluatorName : ev.refereeName;
       const matchesSearch =
-        ev.refereeName?.toLowerCase().includes(term) ||
+        primaryName?.toLowerCase().includes(term) ||
         ev.location?.toLowerCase().includes(term) ||
         ev.tier?.toLowerCase().includes(term);
 
       if (!matchesSearch) return false;
-      if (statusFilter === 'published') return ev.isPublished === true;
-      if (statusFilter === 'unpublished') return ev.isPublished !== true;
+      if (activeTab === 'conducted') {
+        if (statusFilter === 'published') return ev.isPublished === true;
+        if (statusFilter === 'unpublished') return ev.isPublished !== true;
+      }
       return true;
     });
 
@@ -58,16 +73,17 @@ const EvaluationsPage = () => {
           return getEvalTimestamp(a) - getEvalTimestamp(b);
         case 'score':
           return (Number(b.totalScore) || 0) - (Number(a.totalScore) || 0);
-        case 'name':
-          return (a.refereeName || '').localeCompare(b.refereeName || '', undefined, {
-            sensitivity: 'base',
-          });
+        case 'name': {
+          const nameA = (activeTab === 'received' ? a.evaluatorName : a.refereeName) || '';
+          const nameB = (activeTab === 'received' ? b.evaluatorName : b.refereeName) || '';
+          return nameA.localeCompare(nameB, undefined, { sensitivity: 'base' });
+        }
         case 'newest':
         default:
           return getEvalTimestamp(b) - getEvalTimestamp(a);
       }
     });
-  }, [evaluations, searchTerm, statusFilter, sortBy]);
+  }, [sourceEvaluations, activeTab, searchTerm, statusFilter, sortBy]);
 
   const visibleEvaluations = filteredEvaluations.slice(0, visibleCount);
 
@@ -84,9 +100,44 @@ const EvaluationsPage = () => {
                   Evaluations
                 </h2>
                 <div className='text-[#FFFFFF]/60 text-sm text-body'>
-                  View and manage your evaluation history
+                  {activeTab === 'received'
+                    ? 'Evaluations you received while working as a referee'
+                    : 'View and manage your evaluation history'}
                 </div>
               </div>
+
+              {showReceivedTab && (
+                <div className='flex gap-2 mb-5'>
+                  <button
+                    type='button'
+                    onClick={() => {
+                      setActiveTab('conducted');
+                      setVisibleCount(20);
+                    }}
+                    className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors border cursor-pointer ${
+                      activeTab === 'conducted'
+                        ? 'bg-accent text-white border-accent'
+                        : 'bg-[#FFFFFF]/6 text-white/70 border-[#FFFFFF]/20 hover:text-white'
+                    }`}
+                  >
+                    Conducted ({evaluations.length})
+                  </button>
+                  <button
+                    type='button'
+                    onClick={() => {
+                      setActiveTab('received');
+                      setVisibleCount(20);
+                    }}
+                    className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors border cursor-pointer ${
+                      activeTab === 'received'
+                        ? 'bg-accent text-white border-accent'
+                        : 'bg-[#FFFFFF]/6 text-white/70 border-[#FFFFFF]/20 hover:text-white'
+                    }`}
+                  >
+                    My Evaluations ({receivedEvaluations.length})
+                  </button>
+                </div>
+              )}
 
               {/* Search, Filter and Sort */}
               <div className='mb-6 flex flex-col sm:flex-row gap-3'>
@@ -96,8 +147,12 @@ const EvaluationsPage = () => {
                   </div>
                   <input
                     type='text'
-                    placeholder='Search referee, location...'
-                    aria-label='Search evaluations by referee, location, or tier'
+                    placeholder={
+                      activeTab === 'received'
+                        ? 'Search evaluator, location...'
+                        : 'Search referee, location...'
+                    }
+                    aria-label='Search evaluations by name, location, or tier'
                     className='w-full bg-[#FFFFFF]/6 border border-[#FFFFFF]/20 text-white rounded-xl pl-10 pr-4 py-2.5 text-sm focus:outline-none focus:border-accent transition-colors placeholder-gray-500'
                     value={searchTerm}
                     onChange={(e) => {
@@ -107,19 +162,21 @@ const EvaluationsPage = () => {
                   />
                 </div>
                 <div className='flex gap-2'>
-                  <select
-                    aria-label='Filter evaluations by status'
-                    value={statusFilter}
-                    onChange={(e) => {
-                      setStatusFilter(e.target.value);
-                      setVisibleCount(20);
-                    }}
-                    className='flex-1 sm:flex-none bg-[#FFFFFF]/6 border border-[#FFFFFF]/20 text-white rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-accent transition-colors'
-                  >
-                    <option value='all' className='bg-[#1e1e1e]'>All Statuses</option>
-                    <option value='published' className='bg-[#1e1e1e]'>Published</option>
-                    <option value='unpublished' className='bg-[#1e1e1e]'>Unpublished</option>
-                  </select>
+                  {activeTab === 'conducted' && (
+                    <select
+                      aria-label='Filter evaluations by status'
+                      value={statusFilter}
+                      onChange={(e) => {
+                        setStatusFilter(e.target.value);
+                        setVisibleCount(20);
+                      }}
+                      className='flex-1 sm:flex-none bg-[#FFFFFF]/6 border border-[#FFFFFF]/20 text-white rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-accent transition-colors'
+                    >
+                      <option value='all' className='bg-[#1e1e1e]'>All Statuses</option>
+                      <option value='published' className='bg-[#1e1e1e]'>Published</option>
+                      <option value='unpublished' className='bg-[#1e1e1e]'>Unpublished</option>
+                    </select>
+                  )}
                   <select
                     aria-label='Sort evaluations by'
                     value={sortBy}
@@ -150,9 +207,11 @@ const EvaluationsPage = () => {
                         <div className='flex-1 min-w-0 pr-3'>
                           <div
                             className='text-base lg:text-lg font-semibold text-white heading mb-0.5 leading-tight truncate'
-                            title={evaluation.refereeName}
+                            title={activeTab === 'received' ? evaluation.evaluatorName : evaluation.refereeName}
                           >
-                            {evaluation.refereeName}
+                            {activeTab === 'received'
+                              ? `Evaluated by ${evaluation.evaluatorName}`
+                              : evaluation.refereeName}
                           </div>
                           <div className='text-xs lg:text-sm text-[#9ca3af] text-body leading-tight truncate'>
                             {evaluation.date?.toLocaleDateString
@@ -179,15 +238,17 @@ const EvaluationsPage = () => {
                               {evaluation.tier || 'N/A'}
                             </div>
                           </div>
-                          <span
-                            className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full border whitespace-nowrap ${
-                              evaluation.isPublished
-                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                            }`}
-                          >
-                            {evaluation.isPublished ? 'Published' : 'Unpublished'}
-                          </span>
+                          {activeTab === 'conducted' && (
+                            <span
+                              className={`text-[10px] font-semibold px-2.5 py-0.5 rounded-full border whitespace-nowrap ${
+                                evaluation.isPublished
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                              }`}
+                            >
+                              {evaluation.isPublished ? 'Published' : 'Unpublished'}
+                            </span>
+                          )}
                         </div>
                       </Link>
                     ))}

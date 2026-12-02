@@ -325,11 +325,13 @@ const AssignmentsPage = () => {
         const [
           evaluatorsSnapshot,
           refereesSnapshot,
+          evaluatableSnapshot,
           assignmentsSnapshot,
           locationsSnapshot
         ] = await Promise.all([
           hasStaticLists ? Promise.resolve(null) : getDocs(query(collection(db, 'users'), where('role', '==', 'evaluator'))),
           hasStaticLists ? Promise.resolve(null) : getDocs(query(collection(db, 'users'), where('role', '==', 'referee'))),
+          hasStaticLists ? Promise.resolve(null) : getDocs(query(collection(db, 'users'), where('canBeEvaluated', '==', true))),
           getDocs(assignmentsQuery),
           hasStaticLists ? Promise.resolve(null) : getDocs(query(collection(db, 'locations')))
         ]);
@@ -340,7 +342,16 @@ const AssignmentsPage = () => {
           ? evaluatorsSnapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }))
           : globalAssignmentsCache.evaluators;
         const newReferees = refereesSnapshot
-          ? refereesSnapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }))
+          ? (() => {
+              const merged = new Map();
+              refereesSnapshot.docs.forEach((docSnap) => merged.set(docSnap.id, { id: docSnap.id, ...docSnap.data() }));
+              evaluatableSnapshot?.docs.forEach((docSnap) => {
+                if (!merged.has(docSnap.id)) {
+                  merged.set(docSnap.id, { id: docSnap.id, ...docSnap.data() });
+                }
+              });
+              return Array.from(merged.values());
+            })()
           : globalAssignmentsCache.referees;
         const newAssignments = assignmentsSnapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
         const newLocations = locationsSnapshot
@@ -373,8 +384,15 @@ const AssignmentsPage = () => {
 
     fetchData();
 
+    const handleUsersUpdated = () => {
+      globalAssignmentsCache.loaded = false;
+      globalAssignmentsCache.timestamp = 0;
+    };
+    window.addEventListener('ntboa:usersUpdated', handleUsersUpdated);
+
     return () => {
       isMounted = false;
+      window.removeEventListener('ntboa:usersUpdated', handleUsersUpdated);
     };
   }, [showPastAssignments]);
 
@@ -555,14 +573,16 @@ const AssignmentsPage = () => {
   }, [activeEvaluators, evaluatorSearch]);
 
   const filteredReferees = useMemo(() => {
-    let base = activeReferees.filter((ref) =>
-      ref.displayName?.toLowerCase().includes(refereeSearch.toLowerCase())
+    let base = activeReferees.filter(
+      (ref) =>
+        (!selectedEvaluator || ref.id !== selectedEvaluator.id) &&
+        ref.displayName?.toLowerCase().includes(refereeSearch.toLowerCase())
     );
     if (refereeTabFilter === 'selected') {
       base = base.filter((ref) => selectedReferees.includes(ref.id));
     }
     return base;
-  }, [activeReferees, refereeSearch, refereeTabFilter, selectedReferees]);
+  }, [activeReferees, selectedEvaluator, refereeSearch, refereeTabFilter, selectedReferees]);
 
   // Ensure selected evaluator and referees do not retain any suspended or deleted accounts
   useEffect(() => {
@@ -578,6 +598,7 @@ const AssignmentsPage = () => {
   const handleEvaluatorSelect = (ev) => {
     if (isUserDisabled(ev)) return;
     setSelectedEvaluator(ev);
+    setSelectedReferees((prev) => prev.filter((id) => id !== ev.id));
   };
 
   const handleRefereeToggle = (refereeId) => {
@@ -598,6 +619,11 @@ const AssignmentsPage = () => {
 
     if (missingFields.length > 0) {
       alert(`Please complete the following required fields:\n\n${missingFields.map(field => `• ${field}`).join('\n')}`);
+      return;
+    }
+
+    if (selectedEvaluator && selectedReferees.includes(selectedEvaluator.id)) {
+      alert('An evaluator cannot be assigned to evaluate themselves.');
       return;
     }
 
@@ -728,14 +754,16 @@ const AssignmentsPage = () => {
   }, [activeEvaluators, editEvaluatorSearch]);
 
   const filteredEditReferees = useMemo(() => {
-    let base = activeReferees.filter((ref) =>
-      ref.displayName?.toLowerCase().includes(editRefereeSearch.toLowerCase())
+    let base = activeReferees.filter(
+      (ref) =>
+        (!editEvaluator || ref.id !== editEvaluator.id) &&
+        ref.displayName?.toLowerCase().includes(editRefereeSearch.toLowerCase())
     );
     if (editRefereeTabFilter === 'selected') {
       base = base.filter((ref) => editSelectedReferees.includes(ref.id));
     }
     return base;
-  }, [activeReferees, editRefereeSearch, editRefereeTabFilter, editSelectedReferees]);
+  }, [activeReferees, editEvaluator, editRefereeSearch, editRefereeTabFilter, editSelectedReferees]);
 
   const assignedRefereeIdsForEditDateAndEvaluator = useMemo(() => {
     if (!editEvaluator || !editDate) return new Set();
@@ -761,6 +789,11 @@ const AssignmentsPage = () => {
 
     if (missingFields.length > 0) {
       alert(`Please complete the following required fields:\n\n${missingFields.map((field) => `• ${field}`).join('\n')}`);
+      return;
+    }
+
+    if (editEvaluator && editSelectedReferees.includes(editEvaluator.id)) {
+      alert('An evaluator cannot be assigned to evaluate themselves.');
       return;
     }
 

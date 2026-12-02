@@ -64,6 +64,10 @@ const AdminDashboardPage = () => {
           collection(db, 'users'),
           where('role', '==', 'referee')
         );
+        const dualRoleQuery = query(
+          collection(db, 'users'),
+          where('canBeEvaluated', '==', true)
+        );
         const weekEvalsQuery = query(
           collection(db, 'evaluations'),
           where('createdAt', '>=', sixDaysAgo)
@@ -74,9 +78,10 @@ const AdminDashboardPage = () => {
           limit(50)
         );
 
-        // Fetch pre-aggregated referee rollups, 7-day window evals, and top-50 recent evals in parallel
-        const [refereesSnap, weekEvalsSnap, recentEvalsSnap] = await Promise.all([
+        // Fetch pre-aggregated referee rollups, dual-role evaluators, 7-day window evals, and top-50 recent evals in parallel
+        const [refereesSnap, dualRoleSnap, weekEvalsSnap, recentEvalsSnap] = await Promise.all([
           getDocs(refereesQuery),
+          getDocs(dualRoleQuery),
           getDocs(weekEvalsQuery),
           getDocs(recentEvalsQuery),
         ]);
@@ -86,7 +91,8 @@ const AdminDashboardPage = () => {
         let allEvalCount = 0;
         const leaderboardCandidates = [];
 
-        refereesSnap.forEach((uDoc) => {
+        const processEvaluatableUser = (uDoc) => {
+          if (refereeMap[uDoc.id]) return;
           const rData = uDoc.data();
           refereeMap[uDoc.id] = rData;
 
@@ -104,9 +110,12 @@ const AdminDashboardPage = () => {
               });
             }
           }
-        });
+        };
 
-        const refereesCount = refereesSnap.size;
+        refereesSnap.forEach(processEvaluatableUser);
+        dualRoleSnap.forEach(processEvaluatableUser);
+
+        const refereesCount = Object.keys(refereeMap).length;
         const averageScore = allEvalCount > 0 ? (allScoreSum / allEvalCount).toFixed(1) : '0.0';
         const topReferees = leaderboardCandidates
           .sort((a, b) => (b.avg - a.avg) || (b.count - a.count))
@@ -224,8 +233,8 @@ const AdminDashboardPage = () => {
           const date = data.createdAt?.toDate
             ? data.createdAt.toDate()
             : data.createdAt?.seconds
-            ? new Date(data.createdAt.seconds * 1000)
-            : null;
+              ? new Date(data.createdAt.seconds * 1000)
+              : null;
           if (!date) return;
           const bucket = dayBuckets.get(formatDayKey(date));
           if (bucket) {

@@ -8,6 +8,7 @@ import { useAuth } from '@/authentication/hooks/useAuth';
 import { updateUserProfile, changeUserPassword } from '@/authentication/services/authService';
 import { uploadProfilePhoto, deleteProfilePhoto } from '@/services/firebase/storageService';
 import { compressImage, validateImageFile } from '@/lib/imageUtils';
+import ChangeEmailSection from '@/features/authentication/components/ChangeEmailSection';
 
 const EvaluatorProfilePage = () => {
   const router = useRouter();
@@ -442,6 +443,15 @@ const EvaluatorProfilePage = () => {
               </div>
             </form>
           </section>
+
+          {/* Email Change Section */}
+          <ChangeEmailSection
+            currentEmail={formData.email}
+            onEmailUpdated={async (updatedEmail) => {
+              setFormData((prev) => ({ ...prev, email: updatedEmail }));
+              await refreshUserData?.();
+            }}
+          />
 
           {/* Password Change Section */}
           <section className='bg-[#1b1b1b] rounded-2xl sm:rounded-3xl p-6 sm:p-8 border border-[#2b2b2b] shadow-2xl'>

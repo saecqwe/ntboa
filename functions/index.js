@@ -150,9 +150,9 @@ exports.suspendUser = https.onCall(async (data, context) => {
 });
 
 /**
- * Admin-only callable to update a Referee's or Evaluator's login email
- * across both Firebase Authentication and Firestore, with rollback protection
- * and active session revocation.
+ * Callable to update a Referee's or Evaluator's login email across both
+ * Firebase Authentication and Firestore, with rollback protection and
+ * active session revocation. Callable by Admins or the account owner.
  */
 exports.updateUserEmail = https.onCall(async (data, context) => {
   if (!context.auth) {
@@ -179,8 +179,20 @@ exports.updateUserEmail = https.onCall(async (data, context) => {
     db.collection('users').doc(uid).get(),
   ]);
 
-  if (!callerDoc.exists || callerDoc.data().role !== 'admin') {
-    throw new https.HttpsError('permission-denied', 'Only administrators can update user email addresses.');
+  const callerData = callerDoc.exists ? callerDoc.data() : null;
+  const callerRole = callerData ? callerData.role : null;
+  const callerActive = callerData ? callerData.status !== 'Disabled' : false;
+  const isAdmin = callerActive && callerRole === 'admin';
+  const isSelfEligible =
+    callerActive &&
+    context.auth.uid === uid &&
+    (callerRole === 'referee' || callerRole === 'evaluator');
+
+  if (!isAdmin && !isSelfEligible) {
+    throw new https.HttpsError(
+      'permission-denied',
+      'Only administrators or the account owner can update this email address.'
+    );
   }
   if (!targetDoc.exists) {
     throw new https.HttpsError('not-found', 'User profile not found.');
@@ -262,7 +274,9 @@ exports.updateUserEmail = https.onCall(async (data, context) => {
     logger.warn(`Failed to revoke refresh tokens after email change for ${uid}:`, revokeErr);
   }
 
-  logger.info(`Admin ${context.auth.uid} updated email for user ${uid} (${targetData.role}).`);
+  logger.info(
+    `${isAdmin ? 'Admin' : 'Self-service'} (${context.auth.uid}) updated email for user ${uid} (${targetData.role}).`
+  );
   return {
     status: 'success',
     email: normalizedEmail,
@@ -313,7 +327,8 @@ exports.onEvaluationWrite = firestore
       const userRef = db.collection('users').doc(uid);
       await db.runTransaction(async (tx) => {
         const userSnap = await tx.get(userRef);
-        if (!userSnap.exists || userSnap.data().role !== 'referee') {
+        const userData = userSnap.exists ? userSnap.data() : null;
+        if (!userData || (userData.role !== 'referee' && userData.canBeEvaluated !== true)) {
           return;
         }
 
@@ -420,7 +435,7 @@ exports.migrateDatabaseSchema = https.onCall(async (data, context) => {
         updates.evaluationsMade = evaluatorCounts.get(uid) || 0;
       }
 
-      if (user.role === 'referee') {
+      if (user.role === 'referee' || user.canBeEvaluated === true) {
         const rollup = computeRefereeRollup(uid, refereeEvalDocs.get(uid) || []);
         Object.assign(updates, rollup);
         if (!user.tier) updates.tier = 'Tier 100';

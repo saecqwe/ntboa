@@ -27,7 +27,13 @@ const RefereesPage = () => {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [formData, setFormData] = useState({ fullName: '', email: '', password: '' });
-  const [editFormData, setEditFormData] = useState({ id: '', fullName: '', email: '', tier: '' });
+  const [editFormData, setEditFormData] = useState({
+    id: '',
+    fullName: '',
+    email: '',
+    tier: '',
+    roleMode: 'referee',
+  });
   const [editingReferee, setEditingReferee] = useState(null);
 
   // Initialize from module-level cache for instant tab switch renders
@@ -36,7 +42,7 @@ const RefereesPage = () => {
   const [actionLoading, setActionLoading] = useState(false);
   const [sortConfig, setSortConfig] = useState({ key: 'displayName', direction: 'asc' });
 
-  // Ref to hold the onSnapshot unsubscribe so useEffect cleanup can reach it
+  // Ref to hold the onSnapshot unsubscribes so useEffect cleanup can reach them
   const unsubscribeRef = useRef(null);
 
   useEffect(() => {
@@ -46,17 +52,17 @@ const RefereesPage = () => {
         typeof referee.evaluationsCount === 'number'
           ? referee.evaluationsCount
           : typeof referee.evaluations === 'number'
-          ? referee.evaluations
-          : 0;
+            ? referee.evaluations
+            : 0;
 
       const avgScore =
         typeof referee.evaluationsCount === 'number' &&
-        referee.evaluationsCount > 0 &&
-        typeof referee.totalScoreSum === 'number'
+          referee.evaluationsCount > 0 &&
+          typeof referee.totalScoreSum === 'number'
           ? Number((referee.totalScoreSum / referee.evaluationsCount).toFixed(1))
           : typeof referee.avgScore === 'number'
-          ? referee.avgScore
-          : 0;
+            ? referee.avgScore
+            : 0;
 
       return {
         ...referee,
@@ -66,9 +72,15 @@ const RefereesPage = () => {
       };
     };
 
-    // Step 1: Set up real-time listener for referees FIRST — shows the list + pre-aggregated stats immediately
-    const q = query(collection(db, 'users'), where('role', '==', 'referee'));
-    
+    // Step 1: Set up real-time listeners for referees + dual-role evaluators FIRST
+    const refereesQuery = query(collection(db, 'users'), where('role', '==', 'referee'));
+    const dualRoleQuery = query(collection(db, 'users'), where('canBeEvaluated', '==', true));
+
+    let primaryRefereesDocs = [];
+    let dualRoleDocs = [];
+    let primaryReady = false;
+    let dualReady = false;
+
     // Track whether we've loaded enrichment data
     let enrichmentData = null;
     let enrichmentTriggered = false;
@@ -94,9 +106,9 @@ const RefereesPage = () => {
           evalCount = refereeEvals.length;
           avgScore = refereeEvals.length > 0
             ? (refereeEvals.reduce((acc, curr) => {
-                const score = getOfficialTotalScore(getScoresForReferee(curr, referee.id)) || curr.totalScore || 0;
-                return acc + Number(score);
-              }, 0) / refereeEvals.length).toFixed(1)
+              const score = getOfficialTotalScore(getScoresForReferee(curr, referee.id)) || curr.totalScore || 0;
+              return acc + Number(score);
+            }, 0) / refereeEvals.length).toFixed(1)
             : 0;
           const latestEval = refereeEvals[0];
           suggestedTier = referee.suggestedTier !== 'N/A'
@@ -172,12 +184,18 @@ const RefereesPage = () => {
       }
     };
 
-    // Hoist unsubscribe into the ref so useEffect cleanup can call it
-    unsubscribeRef.current = onSnapshot(q, (querySnapshot) => {
-      const refereesList = [];
-      querySnapshot.forEach((docSnap) => {
-        refereesList.push({ id: docSnap.id, ...docSnap.data() });
+    const publishCombinedReferees = () => {
+      if (!primaryReady || !dualReady) return;
+
+      const mergedMap = new Map();
+      primaryRefereesDocs.forEach((r) => mergedMap.set(r.id, r));
+      dualRoleDocs.forEach((u) => {
+        if (!mergedMap.has(u.id)) {
+          mergedMap.set(u.id, u);
+        }
       });
+
+      const refereesList = Array.from(mergedMap.values());
 
       if (!enrichmentTriggered) {
         enrichmentTriggered = true;
@@ -196,9 +214,32 @@ const RefereesPage = () => {
 
       setReferees(refereesWithStats);
       setLoading(false);
+    };
+
+    const unsubPrimary = onSnapshot(refereesQuery, (querySnapshot) => {
+      primaryRefereesDocs = querySnapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        ...docSnap.data(),
+      }));
+      primaryReady = true;
+      publishCombinedReferees();
     });
 
-    // Cleanup: unsubscribe from Firestore listener when component unmounts
+    const unsubDual = onSnapshot(dualRoleQuery, (querySnapshot) => {
+      dualRoleDocs = querySnapshot.docs.map((docSnap) => ({
+        id: docSnap.id,
+        ...docSnap.data(),
+      }));
+      dualReady = true;
+      publishCombinedReferees();
+    });
+
+    unsubscribeRef.current = () => {
+      unsubPrimary();
+      unsubDual();
+    };
+
+    // Cleanup: unsubscribe from Firestore listeners when component unmounts
     return () => {
       if (unsubscribeRef.current) {
         unsubscribeRef.current();
@@ -407,12 +448,18 @@ const RefereesPage = () => {
 
   const handleEditReferee = (referee, e) => {
     e.stopPropagation();
+    const initialRoleMode =
+      referee.role === 'evaluator'
+        ? (referee.canBeEvaluated ? 'dual' : 'evaluator')
+        : 'referee';
+
     setEditingReferee(referee);
     setEditFormData({
       id: referee.id,
       fullName: referee.displayName || '',
       email: referee.email || '',
       tier: normalizeTier(referee.tier) || 'Tier 100',
+      roleMode: initialRoleMode,
     });
     setShowEditModal(true);
   };
@@ -425,6 +472,7 @@ const RefereesPage = () => {
       fullName: '',
       email: '',
       tier: '',
+      roleMode: 'referee',
     });
   };
 
@@ -448,6 +496,12 @@ const RefereesPage = () => {
       Boolean(nextEmail) &&
       nextEmail !== currentEmail;
 
+    const nextRole = editFormData.roleMode === 'referee' ? 'referee' : 'evaluator';
+    const nextCanBeEvaluated = editFormData.roleMode === 'dual';
+    const roleChanged =
+      nextRole !== editingReferee.role ||
+      Boolean(editingReferee.canBeEvaluated) !== nextCanBeEvaluated;
+
     try {
       if (emailChanged) {
         const updateUserEmailFn = httpsCallable(functions, 'updateUserEmail');
@@ -458,16 +512,34 @@ const RefereesPage = () => {
       }
 
       const refereeRef = doc(db, 'users', editingReferee.id);
-      await updateDoc(refereeRef, {
+      const updatePayload = {
         displayName: editFormData.fullName.trim(),
         tier: editFormData.tier,
-      });
+        role: nextRole,
+        canBeEvaluated: nextCanBeEvaluated,
+      };
+      if (nextRole === 'evaluator' && typeof editingReferee.evaluationsMade !== 'number') {
+        updatePayload.evaluationsMade = 0;
+      }
 
-      toast.success(
-        emailChanged
-          ? 'Referee updated! Password is unchanged; they will sign in with the new email.'
-          : 'Referee updated successfully!'
-      );
+      await updateDoc(refereeRef, updatePayload);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('ntboa:usersUpdated'));
+      }
+
+      if (roleChanged && nextRole === 'evaluator' && editingReferee.role === 'referee') {
+        toast.success(
+          nextCanBeEvaluated
+            ? 'Promoted to Evaluator & Referee! They will now sign in via the Evaluator portal.'
+            : 'Converted to Evaluator! They now appear in the Evaluators list and sign in via the Evaluator portal.'
+        );
+      } else {
+        toast.success(
+          emailChanged
+            ? 'Official updated! Password is unchanged; they will sign in with the new email.'
+            : 'Official updated successfully!'
+        );
+      }
       handleCloseEditModal();
     } catch (error) {
       console.error('Error updating referee:', error);
@@ -744,11 +816,21 @@ const RefereesPage = () => {
                             scope='row'
                             className='py-3 px-3 lg:px-4 text-left font-normal align-middle min-w-0'
                           >
-                            <div
-                              className='text-sm font-semibold text-white text-body truncate'
-                              title={referee.displayName}
-                            >
-                              {referee.displayName}
+                            <div className='flex items-center gap-2 min-w-0'>
+                              <div
+                                className='text-sm font-semibold text-white text-body truncate'
+                                title={referee.displayName}
+                              >
+                                {referee.displayName}
+                              </div>
+                              {referee.role === 'evaluator' && (
+                                <span
+                                  title='Also an Evaluator (signs in via Evaluator portal)'
+                                  className='text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-400/30 shrink-0'
+                                >
+                                  Evaluator
+                                </span>
+                              )}
                             </div>
                             <div
                               className='text-xs text-[#9ca3af] text-body truncate mt-0.5'
@@ -772,11 +854,10 @@ const RefereesPage = () => {
                                 return (
                                   <span
                                     title={`Recommended: ${referee.suggestedTier}`}
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 mt-1.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${
-                                      tierChanged
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 mt-1.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${tierChanged
                                         ? 'bg-sky-500/15 text-sky-300 border-sky-400/30'
                                         : 'bg-white/5 text-[#d1d5db] border-white/15'
-                                    }`}
+                                      }`}
                                   >
                                     {tierChanged ? `→ ${referee.suggestedTier}` : `Rec: ${referee.suggestedTier}`}
                                   </span>
@@ -831,11 +912,10 @@ const RefereesPage = () => {
                           </td>
                           <td className='py-3 px-3 lg:px-4 align-middle'>
                             <span
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap ${
-                                referee.status === 'Disabled'
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap ${referee.status === 'Disabled'
                                   ? 'bg-red-500/15 text-red-300 border-red-500/30'
                                   : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                              }`}
+                                }`}
                             >
                               {referee.status || 'Active'}
                             </span>
@@ -1059,7 +1139,7 @@ const RefereesPage = () => {
               </div>
 
               {/* Tier */}
-              <div className='mb-6'>
+              <div className='mb-5'>
                 <label className='block text-white text-fluid-base text-body mb-2'>
                   Tier
                 </label>
@@ -1075,6 +1155,32 @@ const RefereesPage = () => {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Account Role */}
+              <div className='mb-6'>
+                <label className='block text-white text-fluid-base text-body mb-2'>
+                  Account Role
+                </label>
+                <select
+                  name='roleMode'
+                  value={editFormData.roleMode}
+                  onChange={handleEditInputChange}
+                  disabled={editingReferee?.status === 'Disabled'}
+                  className='w-full bg-[#3a3a3a] text-white placeholder-[#6b7280] rounded-lg px-4 py-3 text-fluid-base text-body focus:outline-none focus:ring-2 focus:ring-accent/50 transition-all border border-[#4a4a4a] disabled:opacity-50 disabled:cursor-not-allowed'
+                >
+                  <option value='referee'>Referee Only</option>
+                  <option value='dual'>Evaluator &amp; Referee (Dual Role)</option>
+                  <option value='evaluator'>Evaluator Only</option>
+                </select>
+                <p className='text-xs text-[#9ca3af] mt-1.5'>
+                  {editFormData.roleMode === 'referee' &&
+                    'Signs in via the Referee portal and can be assigned/evaluated on games.'}
+                  {editFormData.roleMode === 'dual' &&
+                    'Signs in via the Evaluator portal, can evaluate others, and can also be evaluated as a referee (all history is preserved).'}
+                  {editFormData.roleMode === 'evaluator' &&
+                    'Signs in via the Evaluator portal and evaluates others only (removed from active referee roster, history kept).'}
+                </p>
               </div>
 
               {/* Buttons */}

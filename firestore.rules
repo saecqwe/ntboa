@@ -173,6 +173,11 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    function isNotSelfEvaluation() {
+      return !('refereeId' in request.resource.data && request.resource.data.refereeId == request.auth.uid) &&
+             !('refereeIds' in request.resource.data && request.resource.data.refereeIds is list && request.auth.uid in request.resource.data.refereeIds);
+    }
+
     // EVALUATIONS COLLECTION
     match /evaluations/{evaluationId} {
       // Admins can read all evaluations
@@ -190,20 +195,22 @@ service cloud.firestore {
         )
       );
 
-      // Admins can create evaluations (optional bool isPublished); Evaluators must create unpublished (isPublished == false)
+      // Admins can create evaluations (optional bool isPublished); Evaluators must create unpublished (isPublished == false) and cannot self-evaluate
       allow create: if isAuthenticated() && (
         (isAdmin() && (!('isPublished' in request.resource.data) || request.resource.data.isPublished is bool)) ||
         (isEvaluator() &&
          request.resource.data.evaluatorId == request.auth.uid &&
-         request.resource.data.isPublished == false)
+         request.resource.data.isPublished == false &&
+         isNotSelfEvaluation())
       );
 
-      // Admins and the conducting Evaluator can update evaluations and toggle publish state without spoofing evaluatorId or publishedBy
+      // Admins and the conducting Evaluator can update evaluations and toggle publish state without spoofing evaluatorId/publishedBy or self-evaluating
       allow update: if isAuthenticated() && (
         (isAdmin() && (!('isPublished' in request.resource.data) || request.resource.data.isPublished is bool)) ||
         (isEvaluator() &&
          resource.data.evaluatorId == request.auth.uid &&
          request.resource.data.evaluatorId == resource.data.evaluatorId &&
+         isNotSelfEvaluation() &&
          (!('isPublished' in request.resource.data) || request.resource.data.isPublished is bool) &&
          (!('publishedBy' in request.resource.data.diff(resource.data).affectedKeys()) ||
           request.resource.data.publishedBy == null ||

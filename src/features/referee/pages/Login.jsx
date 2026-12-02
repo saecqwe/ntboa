@@ -50,6 +50,8 @@ const LoginPage = () => {
         const userData = await getUserDocument(userCredential.user.uid);
         if (userData?.role === 'referee' && userData?.status !== 'Disabled') {
           router.replace('/referee/home');
+        } else if (userData?.role === 'evaluator' && userData?.status !== 'Disabled') {
+          router.replace('/evaluator/home');
         } else {
           await logout();
           if (typeof window !== 'undefined') {

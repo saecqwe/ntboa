@@ -11,6 +11,7 @@ import toast, { Toaster } from 'react-hot-toast';
 import {
   OFFICIAL_CATEGORIES,
   getEvaluationOfficials,
+  getOfficialIndexForReferee,
   getScoresForOfficial,
   getCommentsForOfficial,
   getOfficialTotalScore,
@@ -28,7 +29,8 @@ const EvaluationDetailsPage = () => {
   const pathname = usePathname();
   const { user } = useAuth();
 
-  const cachedData = params?.id ? globalEvaluatorEvalDetailCache.get(params.id) : null;
+  const cacheKey = user?.uid && params?.id ? `${user.uid}:${params.id}` : null;
+  const cachedData = cacheKey ? globalEvaluatorEvalDetailCache.get(cacheKey) : null;
   const [evaluation, setEvaluation] = useState(() => cachedData || null);
   const [loading, setLoading] = useState(() => !cachedData);
   const [error, setError] = useState(null);
@@ -37,11 +39,13 @@ const EvaluationDetailsPage = () => {
 
   useEffect(() => {
     const fetchEvaluation = async () => {
-      if (params.id) {
+      if (params.id && user?.uid) {
         try {
           const data = await getEvaluationById(params.id);
           if (data) {
-            globalEvaluatorEvalDetailCache.set(params.id, data);
+            if (cacheKey) {
+              globalEvaluatorEvalDetailCache.set(cacheKey, data);
+            }
             setEvaluation(data);
           } else {
             setError('Evaluation not found');
@@ -55,28 +59,37 @@ const EvaluationDetailsPage = () => {
       }
     };
     fetchEvaluation();
-  }, [params.id]);
+  }, [params.id, user?.uid, cacheKey]);
+
+  const isRecipientView = Boolean(user && evaluation && evaluation.evaluatorId !== user.uid);
+  const effectiveOfficialIndex = isRecipientView
+    ? getOfficialIndexForReferee(evaluation, user.uid)
+    : activeOfficialTab;
 
   const officialsList = useMemo(() => {
     return getEvaluationOfficials(evaluation);
   }, [evaluation]);
 
-  const activeOfficial = officialsList[activeOfficialTab] || officialsList[0] || {
+  const activeOfficial = officialsList[effectiveOfficialIndex] || officialsList[0] || {
     name: evaluation?.referee?.name || 'Official',
     tier: evaluation?.tier || 'N/A',
   };
 
   const activeScores = useMemo(() => {
-    return getScoresForOfficial(evaluation, activeOfficial.index ?? activeOfficialTab);
-  }, [evaluation, activeOfficial.index, activeOfficialTab]);
+    return getScoresForOfficial(evaluation, activeOfficial.index ?? effectiveOfficialIndex);
+  }, [evaluation, activeOfficial.index, effectiveOfficialIndex]);
 
   const activeComments = useMemo(() => {
-    return getCommentsForOfficial(evaluation, activeOfficial.index ?? activeOfficialTab);
-  }, [evaluation, activeOfficial.index, activeOfficialTab]);
+    return getCommentsForOfficial(evaluation, activeOfficial.index ?? effectiveOfficialIndex);
+  }, [evaluation, activeOfficial.index, effectiveOfficialIndex]);
 
   const calculatedTotal = getOfficialTotalScore(activeScores);
-  const activeTotalScore = calculatedTotal || evaluation?.totalScore || 0;
+  const activeTotalScore = calculatedTotal || (!isRecipientView ? evaluation?.totalScore : 0) || 0;
   const activeCategories = resolveActiveCategories(activeScores);
+  const activeMaxScore =
+    officialsList.length > 1
+      ? activeCategories.length * 5
+      : (evaluation?.maxScore || activeCategories.length * 5);
   const canTogglePublish = Boolean(user && evaluation?.evaluatorId === user.uid);
 
   const handleTogglePublish = async () => {
@@ -155,15 +168,22 @@ const EvaluationDetailsPage = () => {
                 </h3>
 
                 <div className='flex flex-wrap items-center justify-center gap-2.5 mb-3'>
-                  <span
-                    className={`px-3 py-1 rounded-full text-xs font-semibold border ${
-                      evaluation.isPublished
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    }`}
-                  >
-                    {evaluation.isPublished ? 'Published' : 'Unpublished (Hidden from Referee)'}
-                  </span>
+                  {!isRecipientView && (
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                        evaluation.isPublished
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      }`}
+                    >
+                      {evaluation.isPublished ? 'Published' : 'Unpublished (Hidden from Referee)'}
+                    </span>
+                  )}
+                  {isRecipientView && (
+                    <span className='px-3 py-1 rounded-full text-xs font-semibold border bg-white/10 text-white/80 border-white/20'>
+                      Evaluated by {evaluation.evaluator?.name || 'Evaluator'}
+                    </span>
+                  )}
                   {canTogglePublish && (
                     <button
                       type='button'
@@ -230,7 +250,7 @@ const EvaluationDetailsPage = () => {
                     <div className='text-[32px] lg:text-[36px] font-bold text-accent heading'>
                       {activeTotalScore}
                       <span className='text-[24px] lg:text-[28px] text-[#9ca3af]'>
-                        /{evaluation.maxScore || (activeCategories.length * 5)}
+                        /{activeMaxScore}
                       </span>
                     </div>
                   </div>
@@ -238,8 +258,8 @@ const EvaluationDetailsPage = () => {
               </div>
             </div>
 
-            {/* Multi-Official Switcher Tabs (if group evaluation) */}
-            {officialsList.length > 1 && (
+            {/* Multi-Official Switcher Tabs (only for conducting evaluator on group evaluations) */}
+            {!isRecipientView && officialsList.length > 1 && (
               <div className='mb-6 bg-[#242424] p-4 rounded-[20px] border border-[#3a3a3a]'>
                 <div className='text-xs text-[#9ca3af] font-semibold uppercase tracking-wider mb-2.5'>
                   Officials Evaluated ({officialsList.length}):
@@ -269,7 +289,7 @@ const EvaluationDetailsPage = () => {
                 <h2 className='text-[16px] lg:text-[17px] font-normal text-white text-body'>
                   Category Details
                 </h2>
-                {officialsList.length > 1 && (
+                {!isRecipientView && officialsList.length > 1 && (
                   <span className='text-xs text-[#9ca3af]'>
                     Showing scores for <strong className='text-white'>{activeOfficial.name}</strong>
                   </span>
